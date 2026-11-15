@@ -4,25 +4,43 @@
 
 ## [未发布]
 
-### 新增（v0.4 超时与响应时延）
-- **题库新增 `timeout` 分组「超时与响应时延」（10 题，题库 74 题，版本 qb-2026-11-15.1）**：
-  首字慢（TTFT 超长、正文正常）、彻底挂起、流式中途卡死（HTTP 200 无 finishReason）、慢速滴流、
-  长输出超预算、短问答也超时、心跳空转、长尾 p95、预算边缘，以及并发下时延放大（人工复核项，
-  当前编排串行采样，不把串行数据当并发结论）。每题带 `description` 与独立 `timeoutMs` 预算。
-- **时延分布统计（纯函数）**：`apps/web/src/lib/latency.ts` 对每次采样的 `latencyMs` / `ttftMs` 给
-  本题 TTFT 与总耗时的 p50/p95/max、超时次数/采样数（超时率）、与同端点其他题中位对比，
-  并输出可直接读的结论（如「短问答的 TTFT 中位 8.2s，说明不是题太大，是端点排队」）。
-  分位数为 nearest-rank；超时只认 transport 的「请求超时」文案，断流/网络错误单独计数，
-  不混进超时率；失败采样不参与分位数；0 采样与 timeoutMs=0 都有明确处理。
-- **结果页「超时与响应时延」卡**：与问题探针并列、不折叠，结论置顶；未跑本组时明说没跑；
-  0 超时也明说「本组 N 次采样 0 超时，TTFT 中位 Xms」。Markdown 导出同步加同名列。
-- **单测**：web +14 条，覆盖全超时 / 部分超时 / 全正常三种输入下的结论文案与 p50/p95 计算，
-  边界 1 条采样、0 条采样、timeoutMs=0。
-- **内置 Mock**：超时组改用 SSE 分片返回（首字延迟按题配置），可本地演示 TTFT；故障注入下
-  `timeout-hang-001` 不返回，用来演示超时结论。
-- 不改全局默认 timeout、不改 transport 重试与终止阈值（mike 的 core 契约）。
+### 新增（v0.4 超时与响应时延 / F14 + F15）
+
+- **题库新增 `timeout` 分组「超时与响应时延」（10 题，题库 74 题，版本 qb-2026-11-16.1）**：
+  首字慢、彻底挂起、流式中段卡死、慢速滴流、长输出超预算、短问答也超时、心跳空转、长尾 p95、
+  预算边缘，以及并发下时延放大（标「人工复核」，当前编排串行采样，不把串行数据当并发结论）。
+  这 10 题全部 `weight=0` + `diagnostic=true`：只观测传输，不进能力分/维度分/问题探针；
+  跑测页默认不勾选，用户显式选择才跑。
+- **分类与统计只走 core 契约（#28）**：`classifyTimeout` / `percentile` / `latencyStats` /
+  `summarizeTransport`。web 侧不再保留第二份超时判定或分位数实现；`apps/web/src/lib/latency.ts`
+  只组装可读结论。超时按环节归因（连接/响应前、首字前、流式中段）；429 与 502/503/504 记为
+  「其他传输失败」，不混进超时率。
+- **分母写清楚**：超时率 = 超时数 / 已发起且非用户取消；另列 `initiated / completed / timedOut /
+failed / cancelled / notRun`。p50/p95/max 只统计成功完成的采样，超时不当完成时延。
+- **transport 保留失败时的进度**：超时/断流回传 `ttftMs / chunks / lastChunkAtMs / phase /
+attempts`，不再只剩一句「请求超时」。attempt 级明细（`TransportAttempt[]`）与逻辑采样的最终结果分开：
+  重试成功不会抹掉那次 attempt 超时。首字前超时只额外重试一次（冷启动/排队），已收到正文后超时不重试；
+  断流不重试（正文已残缺，再要一次只会把证据洗掉）。心跳与空 role 帧不算首字；流式读取同时监听
+  abort，卡住的流不会把请求吊死。
+- **聚合前剔除诊断题**：`aggregateRun`（worker 与补测重算共用一份）从 scores 与 expectedQuestions
+  剔除 `diagnostic` 题，避免 10 道低难度题污染能力分与稳定性；F9/F10 弱信号同样不吃诊断题；
+  问题探针、补测列表与导出不把诊断题算成能力失败。本次只跑诊断题时，结果页明说「没有能力分可算」。
+- **结果页「超时与响应时延」卡**：结论置顶，与问题探针并列不折叠；汇总行给已发起/成功/超时/其他失败/
+  取消/未发起/超时率；逐题给超时率、环节归因、TTFT 与总耗时 p50/p95/max、预算余量与重试说明；
+  未跑本组时明说没跑，0 超时也要明说。Markdown 导出同步加分母说明与同名列，证据链里展示
+  「尝试 N 次」与失败时已采集的进度。
+- **F15 ModelTrace 前端**：`RunRecord.modelTrace`（独立块，`aggregate`/`judge` 不读）+
+  结果页独立卡片同屏 caveat；概率只写「库内闭集参考概率」（partial/insufficient 不显示概率）；
+  `referenceAccuracy` 标注为参考库属性、不是本次置信度；跑测页开关默认关闭（关闭时零额外请求）；
+  Markdown 导出加同名小节，json 由整份 run 自带同名字段。
+- **内置 Mock 故障可复现**：处理逻辑抽到 `apps/web/mock/handler.ts`（Vite 与单测共用），
+  故障用请求头注入：`x-llmbm-fault: slow-first|hang|stall|drip|long-output`（首字 3.2s、永不返回、
+  两片后停住、700ms/片、小片慢吐），`x-llmbm-inject: flaky` 按题映射到对应坏法，只注入第一次采样。
+- **单测**：web 83（新增超时进度/attempt/取消分母/诊断题聚合/Mock E2E），core 335，api 29（3 条依赖
+  `LLMBM_PG_URL` 的用例跳过）；`npm run verify` 与 `npm run build -w @llmbm/web` 通过。
 
 ### 新增（v0.3.5）
+
 - **F9 家族指纹 / F10 退化检测接入一次跑测（弱信号）**：core 新增 `runSignalsOf({ samplesByQuestion, baseline? })`，
   一次给出 `fingerprint`（平均正文 / reasoning 占比 / 工具调用率 / 拒答率 / 样本数）与 `degradation`
   （重复行占比、复读尾巴、长度萎缩、命中条数）。特征与阈值只有 `packages/core/src/fingerprint/index.ts`
@@ -37,11 +55,13 @@
 - 单测：core 305 / web 54 / api 29 全绿。
 
 ### 修复
+
 - **单测并发限流**：三个 workspace 的 `node --test` 都加 `--test-concurrency=3`。此前默认按核数
   开满（本机 12 核 / 41 个测试文件会同时 fork 出上百进程），瞬时 fork 压力会顶穿 cgroup 内存压力阈值，
   被 `systemd-oomd` 连带整个进程树杀掉。限并发后峰值子进程 4 个，全量 verify 约 40s → 55s。
 
 ### 变更
+
 - **提前终止改成「按错误性质」判**：只有换题/重试都不可能变好的问题才终止整卷——
   `account`（401/402/403，或响应体明说欠费、余额不足、配额耗尽、订阅/会员过期、Key 失效）
   与 `config`（404 模型或路径不存在）。**跑第一题之前先发一条最小探针做预检**，账户类问题在整卷开始前就
@@ -56,6 +76,7 @@
   给历史 assistant 消息补一次空 `reasoning_content` 重试（只补一次，仍被拒就按「请求形状被拒」记）。
 
 ### 新增
+
 - `classifyFailure`（`packages/core/src/failure.ts`）：`account` / `config` / `request` / `transient` 四类错误的唯一判定。
 - **提前终止（短路，v0.3.1 引入，v0.3.4 改为按错误性质判，见上）**：端点整体不可用时不再把同一个错误刷满整卷。
   终止后已完成题目与断点全部保留，结果页显示终止原因，修好后可「继续上次」续跑。
@@ -79,11 +100,13 @@
 - 每题补齐 `description`；`JUDGE_KINDS` 成为判分种类与界面文案的唯一事实源（不再硬编码 19）。
 
 ### 变更
+
 - **社区榜单改为显式参与（默认不勾选）**：结果页新增「参与社区榜单」勾选框，默认不勾选，不勾选时
   「提交社区」按钮不可用；`POST /api/community/submit` 现在必须带 `consent: true`，缺失一律 400，
   任何客户端都无法绕过勾选把分数公开到榜单。
 
 ### 修复
+
 - **连通性测试误判「响应没有正文」**：`pingEndpoint` 原来只认正文，且只给 8 个 token —— 推理模型
   （R1 / o1 / QwQ / gemini thinking）把 token 全花在 reasoning 上时正文必然为空，一个完全健康的端点被判失败。
   现在正文 / 推理 / 工具调用任一非空即算连通（推理-only 会标注「仅推理」），`max_tokens` 给到 64、
@@ -102,6 +125,7 @@
 - 结果页与导出 Markdown 各加一句明示：区间只反映采样一致性，不覆盖题库覆盖度与判定口径差异
 
 ### 新增
+
 - 工作区骨架：`npm workspaces`（`packages/*` + `apps/*`）、TS strict、`node:test`
 - `apps/web`：Vite + React 18 + antd 空壳，四页路由（接入配置 / 跑测 / 结果 / 社区）、
   断点续跑 checkpoint 纯逻辑与浏览器存储适配
@@ -111,5 +135,6 @@
 - `deploy/`：单镜像 Dockerfile（api 进程内托管前端产物，同源免 CORS）、docker-compose
 
 ### 已知限制
+
 - 跑测引擎与题库尚未接入：`/run`、`/result` 目前是流程骨架，不产出真实分数
 - `judge/rules` 只有 `exact` 参考实现，其余 18 类待补
