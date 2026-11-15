@@ -24,10 +24,10 @@ export function referenceAccuracyText(result: ModelTraceResult): string {
 /** 闭集 top-1 概率说明；未标定时明确说不可用，不拿排名分冒充概率。 */
 export function topProbabilityText(result: ModelTraceResult): string {
   if (result.probabilityStatus === 'reference-calibrated' && typeof result.probability === 'number') {
-    return `闭集内 top-1 概率 ${(result.probability * 100).toFixed(1)}%（只与库内模型比较，不含库外模型）`;
+    return `库内闭集参考概率：top-1 ${(result.probability * 100).toFixed(1)}%（只与参考库内的模型比较，不含库外模型，不是本次运行的置信度）`;
   }
-  if (result.decision === 'ranked') return '参考库缺少标定，本次不提供闭集概率（排名仍有效）';
-  return '有效样本不足三条，本次不提供闭集概率';
+  if (result.decision === 'ranked') return '参考库缺少标定，本次不提供概率（排名仍有效）';
+  return '有效样本不足三条，本次不提供概率，只给排名';
 }
 
 /** 导出用段落；旧记录写「本次未采集」，开关打开但探针失败写「未取得有效样本」。 */
@@ -49,7 +49,7 @@ export function modelTraceMarkdownBlock(run: Pick<RunRecord, 'modelTrace' | 'mod
   if (result.ranking.length === 0) {
     lines.push('没有可展示的排名。');
   } else {
-    lines.push('| 排名 | 模型 | 家族 | score | 闭集概率 |');
+    lines.push('| 排名 | 模型 | 家族 | score | 库内闭集参考概率 |');
     lines.push('|---|---|---|---|---|');
     result.ranking.forEach((rank, index) => {
       lines.push(

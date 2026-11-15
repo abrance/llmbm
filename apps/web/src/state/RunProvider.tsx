@@ -4,7 +4,6 @@
  */
 import {
   JUDGE_RULE_VERSION,
-  aggregate,
   defaultRegistry,
   loadModelTraceBank,
   questionBankVersion,
@@ -15,10 +14,11 @@ import { resolveAdapter } from '@llmbm/core/adapters';
 import type { EndpointConfig } from '@llmbm/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { BANK_VERSION, QUESTION_BANK, type BankQuestion } from '../data/bank.js';
+import { aggregateRun, scoredResults } from '../lib/aggregateRun.js';
 import { deleteCheckpoint, latestCheckpoint, latestRun, saveCheckpoint, saveRun } from '../lib/db.js';
 import { domainOf, sendPrepared } from '../lib/transport.js';
 import { failedIds } from '../lib/metrics.js';
-import { timeoutReportOf } from '../lib/timeout.js';
+import { timeoutReportOf } from '../lib/latency.js';
 import { signalsOf } from '../lib/signals.js';
 import type {
   EndpointSnapshot,
@@ -66,7 +66,7 @@ interface LaunchConfig {
   done: Record<string, QuestionResult>;
   startedAt: string;
   injectFlaky: boolean;
-  /** 跑完后是否额外跑 ModelTrace 指纹探针。 */
+  /** 跑完后是否额外跑 ModelTrace 探针（默认关）。 */
   modelTrace: boolean;
   merge?: RunRecord;
 }
@@ -82,6 +82,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
   const [progress, setProgress] = useState<ProgressState>({ done: 0, total: 0, sampleIndex: 0, samples: 3 });
   const [startedAtMs, setStartedAtMs] = useState<number>();
   const [error, setError] = useState<string>();
+  /** ModelTrace 探针是跑测结束后的异步附加步骤，单独一个状态，不影响结果保存。 */
   const [modelTracePending, setModelTracePending] = useState(false);
 
   const workerRef = useRef<Worker>();
@@ -89,7 +90,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
   const mergeRef = useRef<RunRecord>();
   const cfgRef = useRef<LaunchConfig>();
   const cancelTimerRef = useRef<number>();
-  /** 最新一条完成的 run：探针是异步后置的，合并时不能覆盖用户后来触发的补测结果。 */
+  /** 最新一条 run：探针异步回来时不能覆盖用户后来的补测/新跑测。 */
   const runRef = useRef<RunRecord>();
   const probeAbortRef = useRef<AbortController>();
 
@@ -108,7 +109,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [setCurrentRun]);
 
   useEffect(
     () => () => {
@@ -220,19 +221,14 @@ export function RunProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const weights: Record<string, number> = {};
-        for (const q of QUESTION_BANK) weights[q.id] = q.weight ?? 1;
-        const report = merge
-          ? aggregate({
-              scores: allResults.flatMap((r) => r.samples.map((s) => s.score)),
-              expectedQuestions: merge.expected,
-              weights,
-              samplesPerQuestion: cfg.samples,
-            })
-          : msg.report;
-        // F14：超时归因只是报告附加块，不改 report 的任何分数。
+        // 诊断题（group=timeout）不进能力分：补测重算时与 worker 走同一份组装（lib/aggregateRun）。
+        const scored = scoredResults(allResults);
+        // 补测重算沿用原卷的能力题「应跑题数」，避免诊断题或补测子集把完成率分母算错。
+        const report = merge ? aggregateRun(allResults, cfg.samples, merge.report.stability.expected) : msg.report;
+        // F14：超时归因只是报告附加块，分类由 core 的 classifyTimeout 决定，不改 report 的任何分数。
         const reportWithTimeout = { ...report, timeout: timeoutReportOf(allResults, (id) => TIMEOUT_OF.get(id)) };
 
+        const shouldProbe = cfg.modelTrace && !msg.cancelled;
         const record: RunRecord = {
           runId: cfg.runId,
           seed: cfg.seed,
@@ -248,17 +244,16 @@ export function RunProvider({ children }: { children: ReactNode }) {
           results: allResults,
           report: reportWithTimeout,
           // F9/F10 跟着「合并后的全量结果」走：补测只跑了失败题，直接用 msg.signals
-          // 会只覆盖那几道题，所以合并路径重算一次（口径仍在 core）。
-          ...(merge ? signalsOf(allResults) : msg.signals),
+          // 会只覆盖那几道题，所以合并路径重算一次（口径仍在 core）。诊断题同样不参与弱信号。
+          ...(merge ? signalsOf(scored) : msg.signals),
           injectFlaky: cfg.injectFlaky,
           ...(msg.abortReason ? { abortReason: msg.abortReason } : {}),
           ...(msg.notices ? { notices: msg.notices } : {}),
           ...(merge ? { retriedAt: new Date().toISOString() } : {}),
           ...(merge?.modelTrace ? { modelTrace: merge.modelTrace } : {}),
           ...(merge?.modelTraceRequested ? { modelTraceRequested: true } : {}),
+          ...(shouldProbe ? { modelTraceRequested: true } : {}),
         };
-        const shouldProbe = cfg.modelTrace && !msg.cancelled;
-        if (shouldProbe) record.modelTraceRequested = true;
         setCurrentRun(record);
         setPhase('done');
         if (!msg.cancelled) {
@@ -271,12 +266,12 @@ export function RunProvider({ children }: { children: ReactNode }) {
         stopWorker();
         mergeRef.current = undefined;
 
-        // ModelTrace 探针串行跑在整卷结束之后：失败只影响卡片，不影响结果保存与断点。
+        // ModelTrace 探针串行跑在整卷之后：只追加 RunRecord.modelTrace，失败不影响结果与断点。
         if (shouldProbe) {
           const controller = new AbortController();
-          setModelTracePending(true);
           probeAbortRef.current?.abort();
           probeAbortRef.current = controller;
+          setModelTracePending(true);
           void (async () => {
             try {
               const probeCfg: EndpointConfig = {
@@ -302,7 +297,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
               setCurrentRun(next);
               await saveRun(next);
             } catch {
-              // 探针失败（参考库加载/网络）：卡片显示「未取得有效样本」，其余结果保持原样。
+              // 探针失败（参考库/网络）：卡片写「未取得有效样本」，其余结果保持原样。
             } finally {
               if (probeAbortRef.current === controller) setModelTracePending(false);
             }

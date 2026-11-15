@@ -67,7 +67,7 @@ test('ranked：排名、闭集概率、参考库准确率口径与 caveat 同屏
   assert.match(text, /GPT-4o/);
   assert.match(text, /72\.0%/);
   assert.match(text, /参考库在该样本数（3 条）下的交叉验证准确率：97\.0%（库属性，不是本次运行的置信度）/);
-  assert.match(text, /只与库内模型比较，不含库外模型/);
+  assert.match(text, /只与参考库内的模型比较，不含库外模型/);
   assert.match(text, new RegExp(CAVEAT));
   assert.equal(decisionText('ranked'), '三条样本齐全，给出闭集排名');
   assert.equal(probabilityText(RANK_A), '72.0%');
@@ -98,7 +98,7 @@ test('partial：概率显示 —，不伪造本次置信度', () => {
     top: { ...RANK_A, probability: null },
   });
   assert.equal(probabilityText(result.ranking[0]!), '—');
-  assert.match(topProbabilityText(result), /不提供闭集概率/);
+  assert.match(topProbabilityText(result), /不提供概率/);
   const text = modelTraceMarkdownBlock({ modelTrace: result }).join('\n');
   assert.match(text, /只给排名、不给闭集概率/);
   assert.match(text, /请求超时（120000ms）/);

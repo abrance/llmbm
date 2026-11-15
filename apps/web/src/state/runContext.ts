@@ -15,7 +15,7 @@ export interface RunContextValue {
   progress: ProgressState;
   startedAtMs?: number;
   error?: string;
-  /** ModelTrace 探针正在采集（结果页显示进行中，而不是失败）。 */
+  /** ModelTrace 探针正在采集（只影响卡片状态，不影响结果保存）。 */
   modelTracePending: boolean;
   availableJudges: readonly JudgeKind[];
   bankVersion: string;

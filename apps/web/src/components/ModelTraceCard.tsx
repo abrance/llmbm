@@ -28,7 +28,7 @@ const columns: ColumnsType<ModelTraceRank> = [
   },
   { title: '家族', dataIndex: 'family_name', width: 120 },
   { title: 'score', dataIndex: 'score', width: 90, render: (value: number) => value.toFixed(3) },
-  { title: '闭集概率', width: 100, render: (_value, record) => probabilityText(record) },
+  { title: '库内闭集参考概率', width: 150, render: (_value, record) => probabilityText(record) },
 ];
 
 export function ModelTraceCard({ run, pending = false }: { run: RunRecord; pending?: boolean }) {

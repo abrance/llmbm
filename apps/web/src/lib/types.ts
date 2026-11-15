@@ -6,14 +6,15 @@ import type {
   DegradationSummary,
   JudgeCheck,
   ModelFingerprint,
-  ModelResponse,
   ModelTraceResult,
   OutcomeReport,
   QuestionScore,
   QuestionStatus,
   RunSignals,
+  TimeoutClass,
 } from '@llmbm/core';
 import type { BankQuestion } from '../data/bank.js';
+import type { TransportResponse } from './transport.js';
 
 export type RunPhase = 'idle' | 'running' | 'cancelling' | 'done' | 'error';
 
@@ -36,7 +37,8 @@ export interface EndpointSnapshot {
 
 export interface SampleResult {
   index: number;
-  response: ModelResponse;
+  /** 传输层响应：含 attempt 级明细（重试/超时），不属于 core 契约。 */
+  response: TransportResponse;
   checks: JudgeCheck[];
   score: QuestionScore;
   /** 行去重比例，仅作退化信号展示，不参与判分。 */
@@ -50,6 +52,10 @@ export interface QuestionResult {
   judge: string;
   core: boolean;
   weight: number;
+  /** 诊断题（如 group=timeout）：只观测传输，不进能力分、维度分与问题探针。 */
+  diagnostic?: boolean;
+  /** 题库标签（如「短问答」「长输出」「人工复核」），只用于生成可读结论。 */
+  tags?: readonly string[];
   samples: SampleResult[];
   /** 题均值（N 次采样）。 */
   mean: number;
@@ -83,14 +89,14 @@ export interface RunRecord {
   fingerprint?: ModelFingerprint;
   /** F10 退化汇总（弱信号）。 */
   degradation?: DegradationSummary;
-  /** v0.4 ModelTrace 指纹探针（附加结论）。旧记录没有该字段。 */
+  /** v0.4 ModelTrace 指纹探针结果（附加结论，不进能力分/judge）。旧记录没有该字段。 */
   modelTrace?: ModelTraceResult;
-  /** 本次是否请求了 ModelTrace 探针；用于区分「旧记录未采集」与「探针失败」。 */
+  /** 本次是否请求了探针：用来区分「旧记录未采集」与「探针跑了但没取得有效样本」。 */
   modelTraceRequested?: boolean;
 }
 
-/** F14 超时归因（只展示，不进 judge / 能力分）。 */
-export type TimeoutClass = 'connect' | 'first-token' | 'mid-stream' | 'rate-limit' | 'gateway' | 'unknown';
+/** F14 超时归因（只展示，不进 judge / 能力分）。类别与分类算法都在 core（`classifyTimeout`），这里只留记录形状。 */
+export type { TimeoutClass };
 
 export interface TimeoutSample {
   questionId: string;
@@ -136,7 +142,7 @@ export interface StartOptions {
   onlyIds?: string[];
   /** 把结果合并回已有 run（补测），不新建 run。 */
   mergeInto?: RunRecord;
-  /** 结束后额外跑 ModelTrace 指纹探针（默认关）。 */
+  /** 跑完后额外跑 ModelTrace 探针（默认关：3 条长请求，有额外耗时与费用）。 */
   modelTrace?: boolean;
 }
 
